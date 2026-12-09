@@ -40,7 +40,7 @@
         <div>
           <h1 class="text-base md:text-xl font-bold tracking-wide">工程與採購聯繫管理系統</h1>
           <div class="flex items-center gap-2 mt-0.5">
-            <span id="syncStatusBadge" class="text-[11px] bg-[#18302B] text-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-500/30 flex items-center gap-1.5 shadow-sm">
+            <span id="syncStatusBadge" onclick="fetchCloudData(false)" title="點一下立即同步" style="cursor:pointer" class="text-[11px] bg-[#18302B] text-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-500/30 flex items-center gap-1.5 shadow-sm">
               <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> 雲端連線中
             </span>
           </div>
@@ -564,7 +564,7 @@
       }
     }
 
-    // 升級版高清晰度圖片壓縮 (解析度大幅調高至 1400px，並啟用最高品質平滑演算法)
+    // 升級版高清晰度圖片壓縮 (解析度 1000px、品質 0.7，並啟用最高品質平滑演算法)
     function compressImageFile(file, maxDimension, quality, callback) {
       if (!file) return;
       const reader = new FileReader();
@@ -595,6 +595,7 @@
     }
 
     function cleanLocalCache() {
+      if (pendingCount() > 0) { alert('目前還有資料尚未上傳到雲端，請等狀態列顯示「雲端已儲存」後再清除。'); return; }
       if (confirm("是否清除本機暫存空間？這能解決容量飽和問題，資料將自動重新向雲端抓取。")) {
         localStorage.removeItem(STORAGE_KEY);
         fetchCloudData(true);
@@ -937,7 +938,7 @@
     function handleSingleContactCardUpload(event, uniqueId) {
       const file = event.target.files[0];
       if (!file) return;
-      compressImageFile(file, 1400, 0.85, function(base64) {
+      compressImageFile(file, 1000, 0.7, function(base64) {
         contactCardBase64Map[uniqueId] = base64;
         const prev = document.getElementById(`cardPreview_${uniqueId}`);
         if (prev) { prev.src = base64; prev.classList.remove('hidden'); }
@@ -970,7 +971,7 @@
     function handleVendorAccountPhotoUpload(event) {
       const file = event.target.files[0];
       if (!file) return;
-      compressImageFile(file, 1400, 0.85, function(base64) {
+      compressImageFile(file, 1000, 0.7, function(base64) {
         currentVendorAccountPhotoBase64 = base64;
         const prev = document.getElementById('pAccountPhotoPreview');
         prev.src = currentVendorAccountPhotoBase64; 
@@ -1002,7 +1003,7 @@
     function handleAccountPhotoUpload(event, uniqueId) {
       const file = event.target.files[0];
       if (!file) return;
-      compressImageFile(file, 1400, 0.85, function(base64) {
+      compressImageFile(file, 1000, 0.7, function(base64) {
         accountPhotoBase64Map[uniqueId] = base64;
         const prev = document.getElementById(`accountPhotoPreview_${uniqueId}`);
         if (prev) { prev.src = base64; prev.classList.remove('hidden'); }
@@ -1024,7 +1025,7 @@
     function handleMainAccountPhotoUpload(event) {
       const file = event.target.files[0];
       if (!file) return;
-      compressImageFile(file, 1400, 0.85, function(base64) {
+      compressImageFile(file, 1000, 0.7, function(base64) {
         currentMainAccountPhotoBase64 = base64;
         const prev = document.getElementById('eMainAccountPhotoPreview');
         prev.src = currentMainAccountPhotoBase64; prev.classList.remove('hidden');
@@ -1043,7 +1044,7 @@
     function handleCardUpload(event, type) {
       const file = event.target.files[0];
       if (!file) return;
-      compressImageFile(file, 1400, 0.85, function(base64) {
+      compressImageFile(file, 1000, 0.7, function(base64) {
         if (type === 'vendor') {
           currentVendorCardBase64 = base64;
           const prev = document.getElementById('vCardPreview');
@@ -1075,72 +1076,236 @@
       }
     }
 
-    function fetchCloudData(isManual = false) {
-      updateBadge('syncing', '雲端同步中...');
-      var xhr = new XMLHttpRequest();
-      var url = CLOUD_API_URL + '?t=' + Date.now();
-      
-      xhr.open('GET', url, true);
-      xhr.onreadystatechange = function () {
-        if (xhr.readyState === 4) {
-          if (xhr.status === 200) {
-            var text = xhr.responseText;
-            if (text && text !== "[]" && text !== "") {
-              try {
-                var cloudParsed = JSON.parse(text);
-                if (Array.isArray(cloudParsed)) {
-                  appData = { vendors: cloudParsed, engineering: [] };
-                } else if (cloudParsed && typeof cloudParsed === 'object') {
-                  appData = {
-                    vendors: Array.isArray(cloudParsed.vendors) ? cloudParsed.vendors : [],
-                    engineering: Array.isArray(cloudParsed.engineering) ? cloudParsed.engineering : []
-                  };
-                }
-                safeLocalSave();
-                refreshCategoryOptions();
-                refreshCodeOptions();
-                filterVendors();
-                renderSiteQuery();
-                renderEngList();
-                renderEngSiteQuery();
-                updateBadge('online', '雲端已同步');
-                if (isManual) alert(`同步成功！共有廠商 ${appData.vendors.length} 筆、工程聯繫 ${appData.engineering.length} 筆。`);
-                return;
-              } catch (e) {
-                console.error("解析 JSON 失敗", e);
-              }
-            }
-            syncToCloud();
-            updateBadge('online', '已初始化雲端');
+    // ==================== 雲端同步（防覆蓋 / 待上傳佇列 / 寫入後驗證）====================
+    const PENDING_KEY = 'combined_system_pending';
+    let pending = { vendors: { up: [], del: [] }, engineering: { up: [], del: [] } };
+    try {
+      const pp = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+      if (pp && pp.vendors && pp.engineering) pending = pp;
+    } catch (e) {}
+
+    let cloudLoaded = false;
+    let syncBusy = false;
+    let syncQueued = false;
+    let retryTimer = null;
+    let retryDelay = 8000;
+
+    function savePending() { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e) {} }
+    function pendingCount() {
+      return pending.vendors.up.length + pending.vendors.del.length +
+             pending.engineering.up.length + pending.engineering.del.length;
+    }
+    function markChanged(type, id) {
+      const p = pending[type];
+      p.del = p.del.filter(x => x !== id);
+      if (!p.up.includes(id)) p.up.push(id);
+      savePending();
+    }
+    function markDeleted(type, id) {
+      const p = pending[type];
+      p.up = p.up.filter(x => x !== id);
+      if (!p.del.includes(id)) p.del.push(id);
+      savePending();
+    }
+
+    function showToast(msg) {
+      let t = document.getElementById('appToast');
+      if (!t) {
+        t = document.createElement('div');
+        t.id = 'appToast';
+        t.className = 'fixed left-1/2 -translate-x-1/2 bottom-6 z-[100] bg-[#24433D] text-white text-sm px-4 py-2 rounded-lg shadow-lg transition-opacity';
+        document.body.appendChild(t);
+      }
+      t.textContent = msg;
+      t.style.opacity = '1';
+      clearTimeout(t._h);
+      t._h = setTimeout(() => { t.style.opacity = '0'; }, 2200);
+    }
+
+    function renderAll() {
+      refreshCategoryOptions();
+      refreshCodeOptions();
+      filterVendors();
+      renderSiteQuery();
+      renderEngList();
+      renderEngSiteQuery();
+    }
+
+    function httpGetCloud(cb) {
+      const xhr = new XMLHttpRequest();
+      let done = false;
+      const finish = (err, data) => { if (done) return; done = true; cb(err, data); };
+      xhr.open('GET', CLOUD_API_URL + '?t=' + Date.now(), true);
+      xhr.timeout = 45000;
+      xhr.onload = function () {
+        if (xhr.status !== 200) return finish(new Error('HTTP ' + xhr.status));
+        const text = (xhr.responseText || '').trim();
+        if (text === '' || text === '[]' || text === '{}') {
+          return finish(null, { vendors: [], engineering: [], empty: true });
+        }
+        try {
+          const parsed = JSON.parse(text);
+          let v = [], e = [];
+          if (Array.isArray(parsed)) v = parsed;
+          else if (parsed && typeof parsed === 'object' && (Array.isArray(parsed.vendors) || Array.isArray(parsed.engineering))) {
+            v = Array.isArray(parsed.vendors) ? parsed.vendors : [];
+            e = Array.isArray(parsed.engineering) ? parsed.engineering : [];
           } else {
-            updateBadge('error', '離線暫存模式');
-            if (isManual) alert('雲端連線失敗，目前顯示本機快取。');
+            return finish(new Error('格式不符'));
           }
+          finish(null, { vendors: v, engineering: e, empty: v.length === 0 && e.length === 0 });
+        } catch (err) {
+          finish(new Error('JSON 解析失敗（雲端可能回傳錯誤頁）'));
         }
       };
+      xhr.onerror = () => finish(new Error('network'));
+      xhr.ontimeout = () => finish(new Error('timeout'));
       xhr.send();
     }
 
-    function syncToCloud() {
-      updateBadge('syncing', '正在儲存至雲端...');
-      safeLocalSave();
-
-      var xhr = new XMLHttpRequest();
+    function httpPostCloud(data, cb) {
+      const xhr = new XMLHttpRequest();
+      let done = false;
+      const finish = (err) => { if (done) return; done = true; cb(err); };
       xhr.open('POST', CLOUD_API_URL, true);
       xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
-      
-      xhr.onreadystatechange = function () {
-        if (xhr.readyState === 4) {
-          if (xhr.status === 200 || xhr.status === 0) {
-            updateBadge('online', '雲端已儲存');
-          } else {
-            updateBadge('error', '雲端儲存失敗(已存本機)');
-          }
-        }
-      };
-      
-      xhr.send(JSON.stringify(appData));
+      xhr.timeout = 90000;
+      xhr.onload = () => finish((xhr.status === 200 || xhr.status === 0) ? null : new Error('HTTP ' + xhr.status));
+      xhr.onerror = () => finish(new Error('network'));
+      xhr.ontimeout = () => finish(new Error('timeout'));
+      xhr.send(JSON.stringify({ vendors: data.vendors, engineering: data.engineering }));
     }
+
+    // 以雲端最新資料為底，套上本機尚未上傳的「新增/修改/刪除」
+    function mergeWithPending(base) {
+      const out = { vendors: base.vendors.slice(), engineering: base.engineering.slice() };
+      ['vendors', 'engineering'].forEach(t => {
+        const p = pending[t];
+        p.del.forEach(id => { out[t] = out[t].filter(x => x.id !== id); });
+        p.up.forEach(id => {
+          const local = appData[t].find(x => x.id === id);
+          if (!local) return;
+          const i = out[t].findIndex(x => x.id === id);
+          if (i === -1) out[t].unshift(local); else out[t][i] = local;
+        });
+      });
+      return out;
+    }
+
+    function verifySnapshot(cloud, snap) {
+      return ['vendors', 'engineering'].every(t => {
+        const ids = new Set(cloud[t].map(x => x.id));
+        return snap[t].up.every(id => ids.has(id)) && snap[t].del.every(id => !ids.has(id));
+      });
+    }
+
+    function clearPendingSnapshot(snap) {
+      ['vendors', 'engineering'].forEach(t => {
+        pending[t].up = pending[t].up.filter(id => !snap[t].up.includes(id));
+        pending[t].del = pending[t].del.filter(id => !snap[t].del.includes(id));
+      });
+      savePending();
+    }
+
+    function scheduleRetry() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => flushPending(false), retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 60000);
+    }
+
+    function flushPending(isManual) {
+      if (syncBusy) { syncQueued = true; return; }
+      if (pendingCount() === 0) { fetchCloudData(isManual); return; }
+
+      syncBusy = true;
+      updateBadge('syncing', '正在儲存至雲端...');
+
+      // 1) 先抓雲端最新資料（避免用舊資料覆蓋別台裝置的修改）
+      httpGetCloud(function (err, cloud) {
+        if (err) {
+          syncBusy = false;
+          updateBadge('error', `尚有 ${pendingCount()} 筆待上傳（已存本機，自動重試中）`);
+          if (isManual) alert('雲端連線失敗，資料已暫存在本機，稍後會自動重試上傳。');
+          scheduleRetry();
+          return;
+        }
+        const snap = JSON.parse(JSON.stringify(pending));
+        const merged = mergeWithPending(cloud);
+
+        // 2) 上傳合併後的資料
+        httpPostCloud(merged, function () {
+          // 3) 不論 POST 回應如何，都重新讀取雲端驗證資料是否真的寫入
+          setTimeout(function () {
+            httpGetCloud(function (err3, check) {
+              syncBusy = false;
+              if (!err3 && verifySnapshot(check, snap)) {
+                clearPendingSnapshot(snap);
+                retryDelay = 8000;
+                cloudLoaded = true;
+                appData = mergeWithPending({ vendors: check.vendors, engineering: check.engineering });
+                safeLocalSave();
+                renderAll();
+                updateBadge('online', pendingCount() ? '雲端已儲存（仍有新變更）' : '雲端已儲存');
+                if (syncQueued || pendingCount() > 0) { syncQueued = false; flushPending(false); }
+              } else {
+                updateBadge('error', `雲端儲存未確認（${pendingCount()} 筆待上傳，自動重試中）`);
+                scheduleRetry();
+              }
+            });
+          }, 1500);
+        });
+      });
+    }
+
+    function fetchCloudData(isManual = false) {
+      if (syncBusy) {
+        if (isManual) alert('正在同步中，請稍候再試。');
+        return;
+      }
+      // 有尚未上傳的變更時，一律先上傳，絕不拿雲端舊資料覆蓋本機
+      if (pendingCount() > 0) { flushPending(isManual); return; }
+
+      syncBusy = true;
+      updateBadge('syncing', '雲端同步中...');
+      httpGetCloud(function (err, cloud) {
+        syncBusy = false;
+        if (err) {
+          // 讀取失敗：只顯示離線，絕不把本機資料推上雲端
+          updateBadge('error', '離線暫存模式');
+          if (isManual) alert('雲端連線失敗，目前顯示本機快取。');
+          return;
+        }
+        if (cloud.empty) {
+          cloudLoaded = true;
+          if (appData.vendors.length || appData.engineering.length) {
+            // 雲端是空的但本機有資料：視為初始化/還原，全部標記待上傳
+            appData.vendors.forEach(v => { if (!v.id) v.id = Date.now() + '_' + Math.random().toString(36).slice(2, 7); markChanged('vendors', v.id); });
+            appData.engineering.forEach(x => { if (!x.id) x.id = Date.now() + '_' + Math.random().toString(36).slice(2, 7); markChanged('engineering', x.id); });
+            flushPending(false);
+          } else {
+            updateBadge('online', '雲端已同步');
+          }
+          return;
+        }
+        appData = { vendors: cloud.vendors, engineering: cloud.engineering };
+        cloudLoaded = true;
+        safeLocalSave();
+        renderAll();
+        updateBadge('online', '雲端已同步');
+        if (isManual) alert(`同步成功！共有廠商 ${appData.vendors.length} 筆、工程聯繫 ${appData.engineering.length} 筆。`);
+      });
+    }
+
+    // 儲存後呼叫：寫入本機並進入上傳流程
+    function syncToCloud() {
+      safeLocalSave();
+      flushPending(false);
+    }
+
+    window.addEventListener('online', () => flushPending(false));
+    window.addEventListener('beforeunload', function (e) {
+      if (pendingCount() > 0) { e.preventDefault(); e.returnValue = ''; }
+    });
 
     function switchSystem(sys) {
       document.getElementById('sysVendorContainer').classList.add('hidden');
@@ -1829,18 +1994,16 @@
         sites: document.getElementById('vSites').value.trim(),
       };
 
-      if (currentVendorEditId) {
-        const idx = appData.vendors.findIndex(v => v.id === currentVendorEditId);
-        if (idx !== -1) appData.vendors[idx] = vData;
-      } else {
-        appData.vendors.unshift(vData);
-      }
+      const vIdx = currentVendorEditId ? appData.vendors.findIndex(v => v.id === currentVendorEditId) : -1;
+      if (vIdx !== -1) appData.vendors[vIdx] = vData;
+      else appData.vendors.unshift(vData);   // 找不到舊資料時改為新增，避免「顯示成功但沒存到」
+      markChanged('vendors', vData.id);
 
       safeLocalSave();
       syncToCloud();
       refreshCategoryOptions();
       refreshCodeOptions();
-      alert('廠商資料儲存成功！');
+      showToast('廠商資料已儲存，正在同步雲端…');
       switchVendorView('query');
     }
 
@@ -2080,18 +2243,16 @@
         cardImg: currentEngCardBase64
       };
 
-      if (currentEngEditId) {
-        const idx = appData.engineering.findIndex(x => x.id === currentEngEditId);
-        if (idx !== -1) appData.engineering[idx] = eData;
-      } else {
-        appData.engineering.unshift(eData);
-      }
+      const eIdx = currentEngEditId ? appData.engineering.findIndex(x => x.id === currentEngEditId) : -1;
+      if (eIdx !== -1) appData.engineering[eIdx] = eData;
+      else appData.engineering.unshift(eData);   // 找不到舊資料時改為新增
+      markChanged('engineering', eData.id);
 
       safeLocalSave();
       syncToCloud();
       renderEngList();
       renderEngSiteQuery();
-      alert('工程聯繫資料儲存成功！');
+      showToast('工程聯繫資料已儲存，正在同步雲端…');
       switchEngView('query');
     }
 
@@ -2099,9 +2260,12 @@
       if (!currentEngEditId) return;
       if (confirm('確定刪除此筆工程聯繫資料？此動作將同步雲端。')) {
         appData.engineering = appData.engineering.filter(x => x.id !== currentEngEditId);
+        markDeleted('engineering', currentEngEditId);
         safeLocalSave();
         syncToCloud();
-        alert('已刪除');
+        renderEngList();
+        renderEngSiteQuery();
+        showToast('已刪除，正在同步雲端…');
         switchEngView('query');
       }
     }
@@ -2110,9 +2274,11 @@
       if (!currentVendorEditId) return;
       if (confirm('確定刪除此廠商？此動作將同步雲端。')) {
         appData.vendors = appData.vendors.filter(v => v.id !== currentVendorEditId);
+        markDeleted('vendors', currentVendorEditId);
         safeLocalSave();
         syncToCloud();
-        alert('已刪除');
+        filterVendors();
+        showToast('已刪除，正在同步雲端…');
         switchVendorView('query');
       }
     }
@@ -2514,6 +2680,8 @@
       reader.onload = function(evt) {
         try {
           const imported = JSON.parse(evt.target.result);
+          const oldV = appData.vendors.map(x => x.id);
+          const oldE = appData.engineering.map(x => x.id);
           if (Array.isArray(imported)) {
             appData = { vendors: imported, engineering: [] };
           } else {
@@ -2522,6 +2690,11 @@
               engineering: Array.isArray(imported.engineering) ? imported.engineering : []
             };
           }
+          const ensureId = x => { if (!x.id) x.id = Date.now() + '_' + Math.random().toString(36).slice(2, 7); return x; };
+          appData.vendors.forEach(v => markChanged('vendors', ensureId(v).id));
+          appData.engineering.forEach(x => markChanged('engineering', ensureId(x).id));
+          oldV.filter(id => !appData.vendors.some(v => v.id === id)).forEach(id => markDeleted('vendors', id));
+          oldE.filter(id => !appData.engineering.some(x => x.id === id)).forEach(id => markDeleted('engineering', id));
           safeLocalSave();
           syncToCloud();
           filterVendors();

@@ -2756,7 +2756,10 @@
 <script>
   // 照片以 "drive:ID" 儲存，畫面需要顯示時才向雲端讀取
   (function () {
-    const blank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const tip = text => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150"><rect width="260" height="150" rx="10" fill="#f1f5f9"/>' +
+      '<text x="130" y="81" font-size="17" fill="#475569" text-anchor="middle" font-family="sans-serif">' + text + '</text></svg>');
+    const blank = tip('照片載入中，請稍候…');
     const cache = {};
     function load(id) {
       if (!cache[id]) {
@@ -2773,7 +2776,7 @@
       img.src = blank;
       load(ref.slice(6)).then(data => {
         if (img.dataset.ref === ref && img.getAttribute('src') === blank) img.src = data;
-      }).catch(() => { img.alt = '照片載入失敗'; img.removeAttribute('src'); });
+      }).catch(() => { if (img.dataset.ref === ref && img.getAttribute('src') === blank) img.src = tip('照片載入失敗，請重新開啟'); });
     }
     const scan = node => {
       if (node.nodeType !== 1) return;

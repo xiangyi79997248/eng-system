@@ -2753,5 +2753,38 @@
       }
     });
   </script>
+<script>
+  // 照片以 "drive:ID" 儲存，畫面需要顯示時才向雲端讀取
+  (function () {
+    const blank = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const cache = {};
+    function load(id) {
+      if (!cache[id]) {
+        cache[id] = fetch(CLOUD_API_URL + '?img=' + encodeURIComponent(id))
+          .then(r => r.json()).then(j => j.data);
+        cache[id].catch(() => delete cache[id]);
+      }
+      return cache[id];
+    }
+    function show(img) {
+      const ref = img.getAttribute('src') || '';
+      if (!ref.startsWith('drive:')) return;
+      img.dataset.ref = ref;
+      img.src = blank;
+      load(ref.slice(6)).then(data => {
+        if (img.dataset.ref === ref && img.getAttribute('src') === blank) img.src = data;
+      }).catch(() => { img.alt = '照片載入失敗'; img.removeAttribute('src'); });
+    }
+    const scan = node => {
+      if (node.nodeType !== 1) return;
+      if (node.tagName === 'IMG') show(node);
+      node.querySelectorAll('img').forEach(show);
+    };
+    new MutationObserver(list => list.forEach(m => {
+      if (m.type === 'attributes') scan(m.target); else m.addedNodes.forEach(scan);
+    })).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+    scan(document.body);
+  })();
+</script>
 </body>
 </html>

@@ -560,6 +560,7 @@
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
       } catch (err) {
+        try { localStorage.removeItem(STORAGE_KEY); savePendingRecords(); } catch (e2) {}
         console.warn("本機空間不足，略過本機快取，由雲端直接託管！", err);
       }
     }
@@ -1090,11 +1091,25 @@
     let retryTimer = null;
     let retryDelay = 8000;
 
-    function savePending() { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e) {} }
+    function savePending() { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e) {} savePendingRecords(); }
     function pendingCount() {
       return pending.vendors.up.length + pending.vendors.del.length +
              pending.engineering.up.length + pending.engineering.del.length;
     }
+    const PENDING_RECORDS_KEY = 'pending_records';
+    function readPendingRecords() {
+      try { return JSON.parse(localStorage.getItem(PENDING_RECORDS_KEY)) || {}; } catch (e) { return {}; }
+    }
+    function findPendingRecord(t, id) {
+      return appData[t].find(x => x.id === id) || (readPendingRecords()[t] || []).find(x => x.id === id);
+    }
+    function savePendingRecords() {
+      const out = {};
+      ['vendors', 'engineering'].forEach(t => { out[t] = pending[t].up.map(id => findPendingRecord(t, id)).filter(Boolean); });
+      try { localStorage.setItem(PENDING_RECORDS_KEY, JSON.stringify(out)); }
+      catch (e) { showToast('瀏覽器空間不足，顯示「雲端已儲存」前請勿關閉頁面'); }
+    }
+
     function markChanged(type, id) {
       const p = pending[type];
       p.del = p.del.filter(x => x !== id);
@@ -1183,7 +1198,7 @@
         const p = pending[t];
         p.del.forEach(id => { out[t] = out[t].filter(x => x.id !== id); });
         p.up.forEach(id => {
-          const local = appData[t].find(x => x.id === id);
+          const local = findPendingRecord(t, id);
           if (!local) return;
           const i = out[t].findIndex(x => x.id === id);
           if (i === -1) out[t].unshift(local); else out[t][i] = local;
@@ -1229,6 +1244,10 @@
           scheduleRetry();
           return;
         }
+        ['vendors', 'engineering'].forEach(t => {
+          pending[t].up = pending[t].up.filter(id => findPendingRecord(t, id));
+        });
+        savePending();
         const snap = JSON.parse(JSON.stringify(pending));
         const merged = mergeWithPending(cloud);
 

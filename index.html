@@ -1290,7 +1290,7 @@
         syncBusy = false;
         if (err) {
           // 讀取失敗：只顯示離線，絕不把本機資料推上雲端
-          updateBadge('error', '離線暫存模式');
+          updateBadge('error', '離線暫存模式（原因：' + err.message + '）');
           if (isManual) alert('雲端連線失敗，目前顯示本機快取。');
           return;
         }
